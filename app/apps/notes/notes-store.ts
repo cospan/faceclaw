@@ -33,7 +33,7 @@ export function newNoteId(now = new Date()): string {
 }
 
 /** The first line with something on it, trimmed to fit the list. */
-function titleOf(text: string): string {
+export function titleOf(text: string): string {
   const line = text.split("\n").find((candidate) => candidate.trim().length > 0) ?? "";
   return line.trim().slice(0, TITLE_MAX_CHARS);
 }
