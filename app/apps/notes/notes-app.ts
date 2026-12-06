@@ -1,7 +1,7 @@
 import type { KeyEvent } from "../../g2/keyboard/keys";
 import { keyboardService } from "../../g2/keyboard/service";
 import { type Layer, type LayerContext } from "../../ui/layers";
-import { MenuLayer, type MenuItem } from "../../ui/menu";
+import { MenuLayer, openModalMenu, type MenuItem } from "../../ui/menu";
 import {
   createInProcessWindow,
   YieldAtRootLayer,
@@ -20,6 +20,7 @@ const NEW_NOTE_LABEL = "+ New note";
 const UNTITLED_LABEL = "(empty)";
 const CONFIRM_DELETE_LABEL = "Press Delete again to remove";
 const JOPLIN_PACKAGE = "net.cozic.joplin";
+const DELETE_TITLE = "Delete this note?";
 
 /**
  * The Notes app window: a list of notes with "+ New note" first, newest note
@@ -34,6 +35,8 @@ export function createNotesAppWindow(options: InProcessAppOptions): InProcessWin
   /** The note each list row stands for (null for "+ New note"), and the one waiting for a second Delete. */
   let rowIds: (string | null)[] = [];
   let confirming: string | null = null;
+  /** The note open in the editor. */
+  let openId: string | null = null;
 
   const requestRender = () => created?.requestRender();
 
@@ -91,7 +94,50 @@ export function createNotesAppWindow(options: InProcessAppOptions): InProcessWin
       },
     });
     editor = layer;
+    openId = id;
     ctx.stack.push(layer);
+  }
+
+  /** "Delete note" in the app menu: asks first, Cancel being the default. */
+  function deleteItem(id: string, inEditor: NoteEditorLayer | null): MenuItem {
+    return {
+      label: "Delete note",
+      onSelect: (ctx) =>
+        openModalMenu(ctx, DELETE_TITLE, [
+          { label: "Cancel", onSelect: (inner) => inner.stack.pop() },
+          {
+            label: "Delete",
+            onSelect: (inner) => {
+              deleteNote(id);
+              if (inEditor) {
+                inEditor.discard();
+                inner.stack.popThrough(inEditor);
+              } else {
+                inner.stack.pop();
+                inner.stack.pop();
+              }
+              refreshHome();
+              requestRender();
+            },
+          },
+        ]),
+    };
+  }
+
+  /** The app menu: note actions in the editor, Delete for the selected note on the list. */
+  function appMenuItems(): MenuItem[] {
+    const top = topLayer();
+    if (top !== null && top === editor && openId !== null) {
+      const layer = editor;
+      return [
+        { label: "Send to Joplin", onSelect: (ctx) => { ctx.stack.pop(); layer.sendToJoplin(); } },
+        { label: "Bigger text", onSelect: (ctx) => { ctx.stack.pop(); layer.resize(1); } },
+        { label: "Smaller text", onSelect: (ctx) => { ctx.stack.pop(); layer.resize(-1); } },
+        deleteItem(openId, layer),
+      ];
+    }
+    const id = rowIds[home.selectedIndex ?? 0] ?? null;
+    return id === null ? [] : [deleteItem(id, null)];
   }
 
   const topLayer = (): Layer | null => {
@@ -113,12 +159,15 @@ export function createNotesAppWindow(options: InProcessAppOptions): InProcessWin
     icon: "file-text",
     closeable: true,
     actions: options.actions,
+    menuItems: appMenuItems,
     baseLayer: new YieldAtRootLayer(home),
-    // The editor takes every key; on the list they are navigation.
+    // The editor takes every key; on the list they are navigation, plus Delete;
+    // over a menu they are navigation alone.
     handleKeyEvent: (event: KeyEvent) => {
       const top = topLayer();
-      if (top !== null && top === editor) editor.handleKey(event);
-      else handleListKey(event);
+      if (top === null) handleListKey(event);
+      else if (top === editor) editor.handleKey(event);
+      else keyboardService.handleUnhandledKey(event);
     },
     submitFrame: options.submitFrame,
     setSurfaceVisible: options.setSurfaceVisible,

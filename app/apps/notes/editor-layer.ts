@@ -58,6 +58,8 @@ export class NoteEditorLayer implements Layer {
   private readonly buffer: NoteBuffer;
   private rowsVisible = 1;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set once the note is deleted: nothing more is written for it. */
+  private discarded = false;
 
   constructor(
     text: string,
@@ -176,8 +178,8 @@ export class NoteEditorLayer implements Layer {
       const key = event.key.toLowerCase();
       if (key === "n" && !shift) this.flushAndThen(this.hooks.newNote);
       else if (key === "t" && shift) this.insertTimestamp();
-      else if (key === "j" && shift) this.flushAndThen(() => this.hooks.share(this.buffer.text));
-      else if (shift && (key === "b" || key === "s") && stepNotesFontSize(key === "b" ? 1 : -1)) this.hooks.requestRender();
+      else if (key === "j" && shift) this.sendToJoplin();
+      else if (shift && (key === "b" || key === "s")) this.resize(key === "b" ? 1 : -1);
       return;
     }
     if (alt) return;
@@ -238,6 +240,23 @@ export class NoteEditorLayer implements Layer {
     }
   }
 
+  /** Send the note's text to Joplin. */
+  sendToJoplin(): void {
+    this.flushAndThen(() => this.hooks.share(this.buffer.text));
+  }
+
+  /** Make the text one size bigger (+1) or smaller (-1). */
+  resize(direction: 1 | -1): void {
+    if (stepNotesFontSize(direction)) this.hooks.requestRender();
+  }
+
+  /** The note is being deleted: leave without writing it again. */
+  discard(): void {
+    this.discarded = true;
+    if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+  }
+
   private insertTimestamp(): void {
     const before = this.buffer.text.slice(0, this.buffer.cursor);
     this.buffer.insert(`${before && !before.endsWith("\n") ? "\n" : ""}${timestamp()}\n`);
@@ -246,13 +265,14 @@ export class NoteEditorLayer implements Layer {
   }
 
   private scheduleSave(): void {
+    if (this.discarded) return;
     this.saveTimer ??= setTimeout(() => this.save(), SAVE_DELAY_MS);
   }
 
   private save(): void {
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = null;
-    this.hooks.save(this.buffer.text);
+    if (!this.discarded) this.hooks.save(this.buffer.text);
   }
 
   private flushAndThen(action: () => void): void {
