@@ -1,5 +1,6 @@
 import { GrayImage, type UiFont } from "../../graphics/image";
 import type { KeyEvent } from "../../g2/keyboard/keys";
+import { type ShareResult } from "../../native/share-text";
 import { type InputEvent } from "../../ui/gestures";
 import { Layer, type LayerContext } from "../../ui/layers";
 import { styleText, type CharStyle } from "./markdown-style";
@@ -17,6 +18,15 @@ const OVERSTRIKE_OFFSET = 1;
 const CURSOR_THICKNESS = 2;
 /** How long after the last edit the note is written out. */
 const SAVE_DELAY_MS = 1000;
+/** How long a message stays at the bottom of the note. */
+const TOAST_MS = 2500;
+/** What the share to Joplin said, in words for the glasses. */
+const SHARE_MESSAGES: Record<ShareResult | "empty", string> = {
+  posted: "Tap phone notification to send",
+  disabled: "Turn on FaceClaw notifications",
+  failed: "Could not send the note",
+  empty: "Nothing to send",
+};
 /** What the Tab key types. */
 const TAB_TEXT = "  ";
 /** Glyphs used to tell whether a font keeps to its cell width. */
@@ -30,7 +40,7 @@ export type EditorHooks = {
   /** Start another note, replacing this one. */
   newNote: () => void;
   /** Hand the note's text to Joplin. */
-  share: (text: string) => void;
+  share: (text: string) => ShareResult;
 };
 
 function sameLook(a: CharStyle, b: CharStyle): boolean {
@@ -60,6 +70,9 @@ export class NoteEditorLayer implements Layer {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set once the note is deleted: nothing more is written for it. */
   private discarded = false;
+  /** A short message shown in the last row, and when to take it down. */
+  private toast: string | null = null;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     text: string,
@@ -81,7 +94,12 @@ export class NoteEditorLayer implements Layer {
     const first = this.buffer.firstVisibleRow(rows, this.rowsVisible);
     const cursorRow = this.buffer.rowIndex(rows);
     const styles = this.rowStyles(rows);
-    for (let index = 0; index < this.rowsVisible && first + index < rows.length; index++) {
+    // A message takes the last row for a moment.
+    const noteRows = this.toast === null ? this.rowsVisible : this.rowsVisible - 1;
+    if (this.toast !== null) {
+      this.drawRow(image, { font, bold }, { cellWidth, cellHeight }, padding.left, padding.top + noteRows * cellHeight, this.toast, this.toastStyles(this.toast));
+    }
+    for (let index = 0; index < noteRows && first + index < rows.length; index++) {
       const row = rows[first + index]!;
       const y = padding.top + index * cellHeight;
       this.drawRow(image, { font, bold }, { cellWidth, cellHeight }, padding.left, y, row.text, styles[first + index]!);
@@ -91,6 +109,10 @@ export class NoteEditorLayer implements Layer {
       }
     }
     return image;
+  }
+
+  private toastStyles(text: string): CharStyle[] {
+    return Array.from({ length: text.length }, () => ({ value: CURSOR_VALUE, bold: true, underline: false }));
   }
 
   /** The style of each character of each display row, from the text's Markdown. */
@@ -240,9 +262,23 @@ export class NoteEditorLayer implements Layer {
     }
   }
 
-  /** Send the note's text to Joplin. */
+  /** Send the note's text to Joplin, and say how it went. */
   sendToJoplin(): void {
-    this.flushAndThen(() => this.hooks.share(this.buffer.text));
+    this.flushAndThen(() => {
+      const empty = this.buffer.text.trim().length === 0;
+      this.showToast(SHARE_MESSAGES[empty ? "empty" : this.hooks.share(this.buffer.text)]);
+    });
+  }
+
+  private showToast(message: string): void {
+    this.toast = message;
+    if (this.toastTimer !== null) clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.toast = null;
+      this.toastTimer = null;
+      this.hooks.requestRender();
+    }, TOAST_MS);
+    this.hooks.requestRender();
   }
 
   /** Make the text one size bigger (+1) or smaller (-1). */
@@ -282,6 +318,8 @@ export class NoteEditorLayer implements Layer {
 
   /** Written out whenever the layer leaves, however it leaves. */
   onRemoved(): void {
+    if (this.toastTimer !== null) clearTimeout(this.toastTimer);
+    this.toastTimer = null;
     this.save();
   }
 }

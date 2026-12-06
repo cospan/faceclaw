@@ -9,8 +9,8 @@ import {
   type InProcessWindow,
 } from "../../ui/shell/in-process-window";
 import { NoteEditorLayer } from "./editor-layer";
-import { shareText } from "../../native/share-text";
-import { deleteNote, listNotes, loadNote, newNoteId, saveNote } from "./notes-store";
+import { queueShare, type ShareResult } from "../../native/share-text";
+import { deleteNote, listNotes, titleOf, loadNote, newNoteId, saveNote } from "./notes-store";
 
 export const NOTES_WINDOW_ID = "notes";
 export const NOTES_SURFACE_ID = "window:notes";
@@ -20,6 +20,14 @@ const NEW_NOTE_LABEL = "+ New note";
 const UNTITLED_LABEL = "(empty)";
 const CONFIRM_DELETE_LABEL = "Press Delete again to remove";
 const JOPLIN_PACKAGE = "net.cozic.joplin";
+const JOPLIN_LABEL = "Joplin";
+const NOTICE_MS = 2500;
+const SEND_LABEL = "Send to Joplin";
+const SHARE_NOTICES: Record<ShareResult, string> = {
+  posted: "Tap phone notification to send",
+  disabled: "Turn on FaceClaw notifications",
+  failed: "Could not send the note",
+};
 const DELETE_TITLE = "Delete this note?";
 
 /**
@@ -37,6 +45,9 @@ export function createNotesAppWindow(options: InProcessAppOptions): InProcessWin
   let confirming: string | null = null;
   /** The note open in the editor. */
   let openId: string | null = null;
+  /** A short answer shown in place of one note's title, and when to take it away. */
+  let notice: { id: string; message: string } | null = null;
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
   const requestRender = () => created?.requestRender();
 
@@ -44,7 +55,8 @@ export function createNotesAppWindow(options: InProcessAppOptions): InProcessWin
     const items: MenuItem[] = [{ label: NEW_NOTE_LABEL, onSelect: (ctx) => openNote(ctx, newNoteId()) }];
     rowIds = [null];
     for (const note of listNotes()) {
-      const label = note.id === confirming ? CONFIRM_DELETE_LABEL : note.title || UNTITLED_LABEL;
+      const label =
+        note.id === confirming ? CONFIRM_DELETE_LABEL : note.id === notice?.id ? notice.message : note.title || UNTITLED_LABEL;
       items.push({ label, onSelect: (ctx) => openNote(ctx, note.id) });
       rowIds.push(note.id);
     }
@@ -89,13 +101,32 @@ export function createNotesAppWindow(options: InProcessAppOptions): InProcessWin
         openNote(ctx, newNoteId());
         requestRender();
       },
-      share: (text) => {
-        if (text.trim().length > 0) shareText(text, JOPLIN_PACKAGE);
-      },
+      share: (text) => queueShare(text, titleOf(text), JOPLIN_PACKAGE, JOPLIN_LABEL),
     });
     editor = layer;
     openId = id;
     ctx.stack.push(layer);
+  }
+
+  /** "Send to Joplin" for a note on the list: the answer replaces the row's title for a moment. */
+  function sendItem(id: string): MenuItem {
+    return {
+      label: SEND_LABEL,
+      onSelect: (ctx) => {
+        ctx.stack.pop();
+        const text = loadNote(id);
+        notice = { id, message: text.trim().length === 0 ? "Nothing to send" : SHARE_NOTICES[queueShare(text, titleOf(text), JOPLIN_PACKAGE, JOPLIN_LABEL)] };
+        if (noticeTimer !== null) clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => {
+          notice = null;
+          noticeTimer = null;
+          refreshHome(home.selectedIndex ?? 0);
+          requestRender();
+        }, NOTICE_MS);
+        refreshHome(home.selectedIndex ?? 0);
+        requestRender();
+      },
+    };
   }
 
   /** "Delete note" in the app menu: asks first, Cancel being the default. */
@@ -130,14 +161,14 @@ export function createNotesAppWindow(options: InProcessAppOptions): InProcessWin
     if (top !== null && top === editor && openId !== null) {
       const layer = editor;
       return [
-        { label: "Send to Joplin", onSelect: (ctx) => { ctx.stack.pop(); layer.sendToJoplin(); } },
+        { label: SEND_LABEL, onSelect: (ctx) => { ctx.stack.pop(); layer.sendToJoplin(); } },
         { label: "Bigger text", onSelect: (ctx) => { ctx.stack.pop(); layer.resize(1); } },
         { label: "Smaller text", onSelect: (ctx) => { ctx.stack.pop(); layer.resize(-1); } },
         deleteItem(openId, layer),
       ];
     }
     const id = rowIds[home.selectedIndex ?? 0] ?? null;
-    return id === null ? [] : [deleteItem(id, null)];
+    return id === null ? [] : [sendItem(id), deleteItem(id, null)];
   }
 
   const topLayer = (): Layer | null => {
