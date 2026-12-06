@@ -60,6 +60,8 @@ export type InProcessWindowOptions = {
    * offer "Type Into App" for this window.
    */
   receiveTextInput?: (text: string) => void;
+  /** Take keys from a hardware keyboard (see ShellWindow.handleKeyEvent). */
+  handleKeyEvent?: ShellWindow["handleKeyEvent"];
   /** Input focus moved into this window (see ShellWindow.onFocus). */
   onFocus?: ShellWindow["onFocus"];
   baseLayer: Layer;
@@ -236,6 +238,7 @@ export function createInProcessWindow(options: InProcessWindowOptions): InProces
       return handled;
     },
     receiveTextInput: options.receiveTextInput,
+    handleKeyEvent: options.handleKeyEvent,
     onFocus: options.onFocus,
     setForeground: (foreground) => {
       options.setSurfaceVisible(foreground);
