@@ -45,6 +45,10 @@ export type KeyboardServiceHost = {
   wake(): void;
   /** Perform a gesture as if it came from the ring or the watch. */
   gesture(gesture: KeyGesture, origin: GestureOrigin): Promise<void>;
+  /** Open (or focus) an app by id. */
+  openApp(appId: string): Promise<void>;
+  /** The apps a keybinding can open, with their titles. */
+  openableApps(): readonly { appId: string; title: string }[];
   /** Routine lines only (failed background reconnects); the rest go to the device log directly. */
   log(line: string): void;
   /** Whether an absent keyboard is worth looking for now (see KeyboardBridgeHost). */
@@ -89,6 +93,7 @@ class KeyboardService {
     wake: () => this.host?.wake(),
     offerToWindow: (event) => shell.receiveKeyEvent(event),
     gesture: (gesture, origin) => this.host?.gesture(gesture, origin) ?? Promise.resolve(),
+    openApp: (appId) => this.host?.openApp(appId) ?? Promise.resolve(),
     bindings: () => this.bindingMap,
     noteActivity: () => shell.noteUserActivity(),
     log: (line) => console.log(`[keyboard] ${line}`),
@@ -184,6 +189,11 @@ class KeyboardService {
   }
 
   // ---------- Custom keybindings ----------
+
+  /** The apps a keybinding can open. */
+  openableApps(): readonly { appId: string; title: string }[] {
+    return this.host?.openableApps() ?? [];
+  }
 
   /** The custom keybindings, in the order they were added. */
   keyBindings(): readonly KeyBinding[] {

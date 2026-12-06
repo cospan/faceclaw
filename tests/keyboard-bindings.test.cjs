@@ -78,24 +78,24 @@ test('resolution: custom first and everywhere, then the built-ins; "Nothing" onl
     { chord: chord('Escape', { shift: true }), action: 'none' },
   ])
   // Unbound keys: typed where something takes keys, otherwise the built-in.
-  assert.deepEqual(resolveKey(key('a', { code: 'KeyA' }), custom), { consume: false, gesture: null })
-  assert.deepEqual(resolveKey(key('ArrowUp'), custom), { consume: false, gesture: 'swipe-up' })
-  assert.deepEqual(resolveKey(key('Escape'), custom), { consume: false, gesture: 'double-click' })
-  assert.deepEqual(resolveKey(key('Escape', { modifiers: { ctrl: true } }), custom), { consume: true, gesture: 'double-click' })
+  assert.deepEqual(resolveKey(key('a', { code: 'KeyA' }), custom), { consume: false, gesture: null, openApp: null })
+  assert.deepEqual(resolveKey(key('ArrowUp'), custom), { consume: false, gesture: 'swipe-up', openApp: null })
+  assert.deepEqual(resolveKey(key('Escape'), custom), { consume: false, gesture: 'double-click', openApp: null })
+  assert.deepEqual(resolveKey(key('Escape', { modifiers: { ctrl: true } }), custom), { consume: true, gesture: 'double-click', openApp: null })
   // Custom: spoken for even in a terminal.
-  assert.deepEqual(resolveKey(key('AudioVolumeUp'), custom), { consume: true, gesture: 'scroll-up' })
-  assert.deepEqual(resolveKey(key('ArrowLeft'), custom), { consume: true, gesture: 'double-click' })
+  assert.deepEqual(resolveKey(key('AudioVolumeUp'), custom), { consume: true, gesture: 'scroll-up', openApp: null })
+  assert.deepEqual(resolveKey(key('ArrowLeft'), custom), { consume: true, gesture: 'double-click', openApp: null })
   // The chord is exact: Shift+Left is not the Left keybinding.
-  assert.deepEqual(resolveKey(key('ArrowLeft', { modifiers: { shift: true } }), custom), { consume: false, gesture: 'swipe-left' })
+  assert.deepEqual(resolveKey(key('ArrowLeft', { modifiers: { shift: true } }), custom), { consume: false, gesture: 'swipe-left', openApp: null })
   // "Nothing": no navigation, still typed; and it can take a built-in override away.
-  assert.deepEqual(resolveKey(key('ArrowRight'), custom), { consume: false, gesture: null })
-  assert.deepEqual(resolveKey(key('Escape', { modifiers: { shift: true } }), custom), { consume: false, gesture: null })
+  assert.deepEqual(resolveKey(key('ArrowRight'), custom), { consume: false, gesture: null, openApp: null })
+  assert.deepEqual(resolveKey(key('Escape', { modifiers: { shift: true } }), custom), { consume: false, gesture: null, openApp: null })
   // Held keys: moving repeats, the rest acts once but stays spoken for.
-  assert.deepEqual(resolveKey(key('AudioVolumeUp', { repeat: true }), custom), { consume: true, gesture: 'scroll-up' })
-  assert.deepEqual(resolveKey(key('ArrowLeft', { repeat: true }), custom), { consume: true, gesture: null })
-  assert.deepEqual(resolveKey(key('ArrowDown', { repeat: true }), none), { consume: false, gesture: 'swipe-down' })
-  assert.deepEqual(resolveKey(key('ArrowRight', { repeat: true }), none), { consume: false, gesture: null })
-  assert.deepEqual(resolveKey(key('Enter', { repeat: true }), none), { consume: false, gesture: null })
+  assert.deepEqual(resolveKey(key('AudioVolumeUp', { repeat: true }), custom), { consume: true, gesture: 'scroll-up', openApp: null })
+  assert.deepEqual(resolveKey(key('ArrowLeft', { repeat: true }), custom), { consume: true, gesture: null, openApp: null })
+  assert.deepEqual(resolveKey(key('ArrowDown', { repeat: true }), none), { consume: false, gesture: 'swipe-down', openApp: null })
+  assert.deepEqual(resolveKey(key('ArrowRight', { repeat: true }), none), { consume: false, gesture: null, openApp: null })
+  assert.deepEqual(resolveKey(key('Enter', { repeat: true }), none), { consume: false, gesture: null, openApp: null })
   assert.deepEqual(['swipe-left', 'swipe-right', 'click', 'double-click', 'long-press'].filter(gestureRepeats), [])
 })
 
@@ -299,4 +299,34 @@ test('router: a mouse button or a turn of the wheel can be captured for a keybin
   r.handleKey(key('WheelUp', { burst: true, modifiers: { shift: true } })); r.handleKey(up('WheelUp', { burst: true }))
   assert.deepEqual(captured, [chord('MouseButton2'), chord('WheelUp', { shift: true })])
   assert.deepEqual(state.gestures, [])
+})
+
+test('a key bound to open an app opens it once per press, everywhere', () => {
+  const { openAppAction, openAppIdOf } = require('../.test-build/app/g2/keyboard/bindings.js')
+  const custom = keyBindingMap([{ chord: chord('F3'), action: openAppAction('notes') }])
+  assert.deepEqual(resolveKey(key('F3'), custom), { consume: true, gesture: null, openApp: 'notes' })
+  assert.deepEqual(resolveKey(key('F3', { repeat: true }), custom), { consume: true, gesture: null, openApp: null })
+  assert.equal(openAppIdOf('open:terminal'), 'terminal')
+  assert.equal(openAppIdOf('click'), null)
+  assert.equal(keyActionLabel('open:notes', (id) => (id === 'notes' ? 'Notes' : undefined)), 'Open Notes')
+  assert.equal(keyActionLabel('open:zzz'), 'Open zzz')
+  const stored = parseKeyBindings(serializeKeyBindings([{ chord: chord('F4'), action: 'open:terminal' }]))
+  assert.deepEqual(stored, [{ chord: chord('F4'), action: 'open:terminal' }])
+  assert.deepEqual(parseKeyBindings('[{"key":"F4","action":"open:bad id!"}]'), [])
+})
+
+test('the router opens the app once and does not offer the key to the window', () => {
+  const opened = [], offered = []
+  const router = new KeyRouter({
+    ready: () => true, locked: () => false, screenOn: () => true, wake() {},
+    offerToWindow: (e) => { offered.push(e); return true }, gesture: async () => {},
+    openApp: async (id) => { opened.push(id) },
+    bindings: () => keyBindingMap([{ chord: chord('F3'), action: 'open:notes' }]),
+    noteActivity() {}, log() {},
+  })
+  router.handleKey(key('F3'))
+  router.handleKey(key('F3', { repeat: true }))
+  router.handleKey(key('F3', { phase: 'up' }))
+  assert.deepEqual(opened, ['notes'])
+  assert.deepEqual(offered, [])
 })

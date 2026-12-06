@@ -36,12 +36,28 @@ export type KeyGesture =
   | "long-press"
   | "short-then-long-press";
 
+/** Prefix of the action that opens an app: "open:notes". */
+export const OPEN_APP_PREFIX = "open:";
+/** An app id as stored in a keybinding: short, and nothing that could break the stored form. */
+const APP_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+
+export type OpenAppAction = `open:${string}`;
+
 /**
  * What a custom keybinding does. "none" turns off the key's built-in
  * navigation meaning; it does not stop the key being typed into a window
- * that takes keys.
+ * that takes keys. "open:<appId>" opens (or focuses) that app.
  */
-export type KeyAction = KeyGesture | "none";
+export type KeyAction = KeyGesture | "none" | OpenAppAction;
+
+export function openAppAction(appId: string): OpenAppAction {
+  return `${OPEN_APP_PREFIX}${appId}`;
+}
+
+/** The app an action opens, or null for any other action. */
+export function openAppIdOf(action: KeyAction): string | null {
+  return action.startsWith(OPEN_APP_PREFIX) ? action.slice(OPEN_APP_PREFIX.length) : null;
+}
 
 /** The actions, in the order the picker lists them. */
 export const KEY_ACTIONS: readonly { action: KeyAction; label: string }[] = [
@@ -59,11 +75,17 @@ export const KEY_ACTIONS: readonly { action: KeyAction; label: string }[] = [
   { action: "none", label: "Nothing" },
 ];
 
-export function keyActionLabel(action: KeyAction): string {
+/** An action as a person would name it; `appTitle` names the app an "open" action opens. */
+export function keyActionLabel(action: KeyAction, appTitle?: (appId: string) => string | undefined): string {
+  const appId = openAppIdOf(action);
+  if (appId !== null) return `Open ${appTitle?.(appId) ?? appId}`;
   return KEY_ACTIONS.find((entry) => entry.action === action)?.label ?? action;
 }
 
 function isKeyAction(value: unknown): value is KeyAction {
+  if (typeof value === "string" && value.startsWith(OPEN_APP_PREFIX)) {
+    return APP_ID_PATTERN.test(value.slice(OPEN_APP_PREFIX.length));
+  }
   return KEY_ACTIONS.some((entry) => entry.action === value);
 }
 
@@ -256,6 +278,8 @@ export type KeyResolution = {
    * a gesture that doesn't repeat).
    */
   gesture: KeyGesture | null;
+  /** The app to open, for a key bound to open one; once per press, never on a held key's repeats. */
+  openApp: string | null;
 };
 
 /** What one key press (or auto-repeat) means, given the custom keybindings. */
@@ -263,12 +287,16 @@ export function resolveKey(event: KeyEvent, custom: ReadonlyMap<string, KeyActio
   const repeatable = (gesture: KeyGesture): KeyGesture | null =>
     event.repeat && !gestureRepeats(gesture) ? null : gesture;
   const bound = custom.get(chordId(chordOf(event)));
-  if (bound !== undefined && bound !== "none") return { consume: true, gesture: repeatable(bound) };
-  // "none" takes the built-in meaning away and leaves the key to be typed.
-  if (bound === "none") return { consume: false, gesture: null };
+  if (bound !== undefined) {
+    const appId = openAppIdOf(bound);
+    if (appId !== null) return { consume: true, gesture: null, openApp: event.repeat ? null : appId };
+    // "none" takes the built-in meaning away and leaves the key to be typed.
+    if (bound === "none") return { consume: false, gesture: null, openApp: null };
+    return { consume: true, gesture: repeatable(bound as KeyGesture), openApp: null };
+  }
   const builtIn = defaultKeyAction(event);
-  if (!builtIn) return { consume: false, gesture: null };
-  return { consume: builtIn.overridesTyping, gesture: repeatable(builtIn.action) };
+  if (!builtIn) return { consume: false, gesture: null, openApp: null };
+  return { consume: builtIn.overridesTyping, gesture: repeatable(builtIn.action), openApp: null };
 }
 
 export type GestureOrigin = "ring" | "watch";

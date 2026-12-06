@@ -5,6 +5,8 @@ import {
   chordId,
   describeChord,
   keyActionLabel,
+  openAppAction,
+  openAppIdOf,
   type KeyChord,
 } from "../g2/keyboard/bindings";
 import { keyboardService } from "../g2/keyboard/service";
@@ -47,6 +49,11 @@ class KeyCaptureLayer extends TextPageLayer {
   }
 }
 
+/** An app's title for a keybinding's row. */
+function appTitle(appId: string): string | undefined {
+  return keyboardService.openableApps().find((app) => app.appId === appId)?.title;
+}
+
 class KeybindingsLayer extends MenuLayer {
   constructor(viewport: { width: number; height: number }) {
     super("Keybindings", [], {
@@ -73,7 +80,7 @@ class KeybindingsLayer extends MenuLayer {
         label,
         onSelect: (ctx: LayerContext) => this.pickAction(ctx, binding.chord),
         render: ({ image, x, y, width }) => {
-          drawRightValueMenuItem(image, getDefaultSmallFont(), x, y, width, label, keyActionLabel(binding.action));
+          drawRightValueMenuItem(image, getDefaultSmallFont(), x, y, width, label, keyActionLabel(binding.action, appTitle));
         },
       };
     });
@@ -118,6 +125,28 @@ class KeybindingsLayer extends MenuLayer {
         done(inner);
       },
     }));
+    const apps = keyboardService.openableApps();
+    if (apps.length > 0) {
+      const opens = current === undefined ? null : openAppIdOf(current);
+      rows.push({
+        label: opens === null ? "Open app..." : `Open ${appTitle(opens) ?? opens} *`,
+        onSelect: (inner) => {
+          const appRows: MenuItem[] = apps.map((app) => ({
+            label: app.appId === opens ? `${app.title} *` : app.title,
+            onSelect: (appCtx: LayerContext) => {
+              if (!keyboardService.setKeyBinding(chord, openAppAction(app.appId))) {
+                appCtx.stack.pop();
+                appCtx.stack.push(new TextPageLayer("Keybindings", "There is no room for another keybinding. Remove one first."));
+                return;
+              }
+              appCtx.stack.pop();
+              done(appCtx);
+            },
+          }));
+          openModalMenu(inner, "Open app", appRows, Math.max(0, apps.findIndex((app) => app.appId === opens)));
+        },
+      });
+    }
     if (current !== undefined) {
       rows.push({
         label: "Remove keybinding",
@@ -137,7 +166,7 @@ export function keybindingsMenuItem(): MenuItem {
   return {
     label: "Keybindings",
     description:
-      "Choose what keys do: arrows, Enter, Esc and a mouse's buttons and wheel navigate by default, and any key (or a remote's button) can be bound to select, back, a swipe, a scroll or a menu.",
+      "Choose what keys do: arrows, Enter, Esc and a mouse's buttons and wheel navigate by default, and any key (or a remote's button) can be bound to select, back, a swipe, a scroll, a menu or opening an app.",
     onSelect: (ctx) => new KeybindingsLayer(ctx.stack.getBaseSize()).open(ctx),
     render: ({ image, x, y, width }) => {
       const count = keyboardService.keyBindings().length;
