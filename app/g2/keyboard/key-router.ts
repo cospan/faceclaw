@@ -29,6 +29,8 @@ export type KeyRouterHost = {
   offerToWindow(event: KeyEvent): boolean;
   /** Perform a gesture as if it came from the ring or the watch. */
   gesture(gesture: KeyGesture, origin: GestureOrigin): Promise<void>;
+  /** Open (or focus) an app, for a key bound to that. */
+  openApp(appId: string): Promise<void>;
   /** The custom keybindings, by chord id. */
   bindings(): ReadonlyMap<string, KeyAction>;
   /** A key was used for something other than a gesture or typing (count it against the screen timeout). */
@@ -78,6 +80,7 @@ export class KeyRouter {
     if (resolution.consume) {
       this.consumed.add(event.code);
       if (resolution.gesture) this.perform(resolution.gesture, droppable);
+      if (resolution.openApp !== null) this.open(resolution.openApp);
       return;
     }
     if (host.offerToWindow(event)) return;
@@ -124,6 +127,12 @@ export class KeyRouter {
     this.capture = null;
     this.consumed.add(event.code);
     capture(chordOf(event));
+  }
+
+  private open(appId: string): void {
+    this.host.openApp(appId).catch((error) => {
+      this.host.log(`keyboard open ${appId} failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 
   private perform(gesture: KeyGesture, droppable: boolean): void {

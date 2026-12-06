@@ -30,10 +30,11 @@ const menu = load('app/ui/menu.ts', {
 });
 
 /** The settings menu over a fake keyboard service and layer stack. */
-function fixture({ connected = true, stored = [], room = true } = {}) {
+function fixture({ connected = true, stored = [], room = true, apps = [] } = {}) {
   const service = {
     list: [...stored], capture: null, cancelled: 0,
     bridge: { isConnected: () => connected },
+    openableApps() { return apps; },
     keyBindings() { return this.list; },
     setKeyBinding(chord, action) {
       if (!room) return false;
@@ -157,4 +158,18 @@ test('the defaults are a page of their own, and a full list says so', async () =
   full.service.capture(full.chord('F5'));
   await full.choose('Select');
   assert.match(full.top().body, /no room/); assert.deepEqual(full.service.list, []);
+});
+
+test('a key can be bound to open an app, and the row names the app', async () => {
+  const f = fixture({ apps: [{ appId: 'notes', title: 'Notes' }, { appId: 'terminal', title: 'Terminal' }] });
+  f.open();
+  await f.choose('Add keybinding');
+  f.service.capture(f.chord('F3'));
+  assert.ok(f.labels().includes('Open app...'));
+  await f.choose('Open app...');
+  assert.deepEqual(f.labels(), ['Notes', 'Terminal']);
+  await f.choose('Notes');
+  assert.deepEqual(f.service.list, [{ chord: f.chord('F3'), action: 'open:notes' }]);
+  assert.equal(f.layers.length, 2);
+  assert.deepEqual(f.labels().slice(0, 1), ['F3']);
 });

@@ -533,6 +533,8 @@ class DashboardController {
         }).catch((error) => this.appendLog(`keyboard wake failed: ${this.formatError(error)}`));
       },
       gesture: (gesture, origin) => this.injectSyntheticRingInput(gesture, origin),
+      openApp: (appId) => this.launchApp(appId),
+      openableApps: () => launchableApps().map((app) => ({ appId: app.appId, title: app.title })),
       log: (line) => this.appendLog(line),
       // A keyboard that is switched off would otherwise keep the glasses'
       // radio looking for it around the clock. One still connected when the
