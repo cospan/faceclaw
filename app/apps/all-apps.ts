@@ -12,6 +12,7 @@ import healthApp from "./health";
 import transcribeApp from "./transcribe";
 import translateApp from "./translate";
 import teleprompterApp from "./teleprompter";
+import notesApp from "./notes";
 import microphonesApp from "./microphones";
 import notificationsApp from "./notifications";
 import calendarApp from "./calendar";
@@ -49,6 +50,7 @@ export const ALL_APPS: readonly AppDefinition[] = [
   transcribeApp,
   translateApp,
   teleprompterApp,
+  notesApp,
   microphonesApp,
   notificationsApp,
   calendarApp,
