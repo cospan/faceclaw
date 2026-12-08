@@ -37,6 +37,9 @@ const SAVED_KEYBOARD_KEY = "keyboard.saved";
 const KEY_BINDINGS_KEY = "keyboard.bindings";
 
 /** What the platform's controller does for the keyboard. */
+/** The keybinding target that returns to the app grid (the launcher, which the grid itself doesn't list). */
+export const APP_LIST_TARGET = { appId: "launcher", title: "App list" };
+
 export type KeyboardServiceHost = {
   /** Connected to glasses that are in use (not charging in their case). */
   ready(): boolean;

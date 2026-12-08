@@ -581,3 +581,54 @@ test('bridge: a keyboard forgotten while the glasses were away is released when 
   assert.equal(bridge.snapshot().state, 'idle'); assert.equal(bridge.snapshot().waiting, false)
   bridge.linkLost()
 })
+
+test('bridge: a dead link the glasses kept is dropped and connected again, not reused forever', async () => {
+  const { bridge, g, host } = bridgeSetup({ address: 'aa:bb:cc:dd:ee:01', addressType: 1, name: 'K380' })
+  g.bonded = true
+  Object.assign(g, { enabled: 1, conn: 3, connected: 1, encrypted: 1 })
+  // Discovery fails on the old link until it has been disabled.
+  const send = g.send
+  let stale = true
+  g.send = record => {
+    if (stale && record[3] === 9) { g.status(record[4] | (record[5] << 8), 6); return true }
+    if (record[3] === 2) stale = false
+    return send(record)
+  }
+  const real = new (require('../.test-build/app/g2/keyboard/bridge.js').KeyboardBridge)({
+    send: r => g.send(r), loadSaved: () => host.saved, storeSaved() {}, onKeys() {}, onPointer() {},
+    onKeyboardGone() {}, onChanged() {}, log: line => host.logs.push(line),
+  })
+  bridge.accept = payload => real.accept(payload)
+  real.linkReady()
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  assert.equal(real.isConnected(), true, host.logs.join('\n'))
+  assert.ok(host.logs.some(line => line.includes('stale')))
+  real.linkLost()
+})
+
+test('bridge: a keyboard that moved to a new address is offered, and connected only when allowed', async () => {
+  const { bridge, g, host } = bridgeSetup({ address: 'aa:bb:cc:dd:ee:99', addressType: 1, name: 'K380' })
+  g.bonded = true
+  const name = [...Buffer.from('K380')]
+  g.adverts.push(advertOf(1, [3, 0x03, 0x12, 0x18, name.length + 1, 0x09, ...name]))
+  // The old address never answers.
+  const send = g.send
+  g.send = record => { if (record[3] === 4) g.reachable = record[9] === 1; return send(record) }
+  const real = new (require('../.test-build/app/g2/keyboard/bridge.js').KeyboardBridge)({
+    send: r => g.send(r), loadSaved: () => host.saved, storeSaved: v => { host.saved = v }, onKeys() {}, onPointer() {},
+    onKeyboardGone() {}, onChanged() {}, log: line => host.logs.push(line),
+  })
+  bridge.accept = payload => real.accept(payload)
+  real.linkReady()
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  if (g.conn && !g.connected) g.close()
+  await new Promise(resolve => setTimeout(resolve, 800))
+  assert.equal(real.isConnected(), false, 'nothing connects unasked')
+  assert.equal(host.saved.address, 'aa:bb:cc:dd:ee:99')
+  assert.equal(real.snapshot().moved?.address, 'aa:bb:cc:dd:ee:01', host.logs.join('\n'))
+  assert.equal(real.snapshot().scanResults.length, 0)
+  await real.acceptMoved()
+  assert.equal(real.isConnected(), true)
+  assert.equal(host.saved.address, 'aa:bb:cc:dd:ee:01')
+  real.linkLost()
+})

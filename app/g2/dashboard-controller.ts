@@ -25,7 +25,8 @@ import { glanceAngleTriggerDegrees, glanceTapTimeoutMs } from "../apps/glanceboa
 import { GLANCE_TILT_MAX_MS, glanceTiltMaxMs } from "./glance-state";
 import { grayImageToPreviewSource } from "../native/gray-image-preview";
 import { firmwareIncompatibilityMessage, hasCompatibleFirmware } from "./firmware-compat";
-import { keyboardService } from "./keyboard/service";
+import { keyboardService, APP_LIST_TARGET } from "./keyboard/service";
+import { watchForMovedKeyboard } from "../ui/keyboard-moved-prompt";
 import type { KeyEvent } from "./keyboard/keys";
 import { hasExtractedEvenHubFonts } from "./firmware-builder";
 import { isHaltedSessionPhase, resumeAutoReconnect, suppressAutoReconnect } from "./reconnect-policy";
@@ -519,6 +520,7 @@ class DashboardController {
     // A keyboard paired through the glasses (CFW keyboard bridge). The
     // service decides what each key means (app/g2/keyboard/key-router.ts);
     // this is how it reaches the display and the input pipeline.
+    watchForMovedKeyboard();
     keyboardService.setHost({
       ready: () => this.phase === "connected",
       locked: () => this.glassesLocked,
@@ -534,7 +536,7 @@ class DashboardController {
       },
       gesture: (gesture, origin) => this.injectSyntheticRingInput(gesture, origin),
       openApp: (appId) => this.launchApp(appId),
-      openableApps: () => launchableApps().map((app) => ({ appId: app.appId, title: app.title })),
+      openableApps: () => [APP_LIST_TARGET, ...launchableApps().map((app) => ({ appId: app.appId, title: app.title }))],
       log: (line) => this.appendLog(line),
       // A keyboard that is switched off would otherwise keep the glasses'
       // radio looking for it around the clock. One still connected when the
