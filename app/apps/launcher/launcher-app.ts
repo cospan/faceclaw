@@ -5,6 +5,8 @@ import { encodeReplayDraws } from "../../graphics/glyph-wire";
 import { GrayImage, grayToNibble } from "../../graphics/image";
 import { type Plane } from "../../graphics/plane";
 import { renderIcon, type IconName } from "../../graphics/icons";
+import { keyboardService } from "../../g2/keyboard/service";
+import { RenameFolderLayer } from "./rename-folder-layer";
 import { InputEvent } from "../../ui/gestures";
 import { IconGrid, iconGridIconSize, iconGridRowHeight } from "../../ui/icon-grid";
 import { Layer, LayerActions, LayerContext, LayerStack, PaintBelow } from "../../ui/layers";
@@ -236,6 +238,7 @@ class LauncherGridLayer implements Layer {
    */
   menuItems(): MenuItem[] {
     const entry = this.folder ? this.folder.selectedApp : this.grid.selectedItem;
+    if (entry?.kind === "folder") return [this.renameItem(entry.name)];
     if (!entry || entry.kind !== "app") return [];
     const app = this.options.apps().find((candidate) => candidate.appId === entry.appId);
     const cardAppId = app?.cardAppId;
@@ -287,6 +290,25 @@ class LauncherGridLayer implements Layer {
           } satisfies MenuItem]
         : []),
     ];
+  }
+
+  /** The rename page while it is up, so keys go to it. */
+  renaming: RenameFolderLayer | null = null;
+
+  private renameItem(folder: string): MenuItem {
+    return {
+      label: "Rename folder",
+      onSelect: (ctx) => {
+        ctx.stack.pop();
+        const layer: RenameFolderLayer = new RenameFolderLayer(folder, () => ctx.actions.requestRender(), () => {
+          ctx.stack.popThrough(layer);
+          this.renaming = null;
+          ctx.actions.requestRender();
+        });
+        this.renaming = layer;
+        ctx.stack.push(layer);
+      },
+    };
   }
 
   /**
@@ -513,6 +535,12 @@ export function createLauncherWindow(options: LauncherOptions): ShellWindow {
     icon: "layout-grid",
     closeable: false,
     menuItems: () => gridLayer.menuItems(),
+    // Keys are navigation, except while a folder's new name is being typed.
+    handleKeyEvent: (event) => {
+      const renaming = gridLayer.renaming;
+      if (renaming && created.stack.topMatches((layer) => layer === renaming)) renaming.handleKey(event);
+      else keyboardService.handleUnhandledKey(event);
+    },
     actions: options.actions,
     onFocus: (lastInput) => gridLayer.onFocus(lastInput),
     // Not wrapped in YieldAtRootLayer: the grid handles double-click itself to
