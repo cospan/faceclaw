@@ -76,6 +76,22 @@ export function setAppFolder(appId: string, folder: string | null): void {
   setStringSetting(STORAGE_KEY, JSON.stringify(assignments));
 }
 
+/**
+ * Give a folder another name, keeping its apps. False, changing nothing, when
+ * another folder already has the name (renaming would merge the two).
+ */
+export function renameFolder(folder: string, newName: string): boolean {
+  const name = newName.trim().slice(0, FOLDER_NAME_MAX_LENGTH);
+  if (!name) return false;
+  const assignments = getFolderAssignments();
+  if (Object.values(assignments).some((other) => other !== folder && other.toLowerCase() === name.toLowerCase())) return false;
+  for (const appId of Object.keys(assignments)) {
+    if (assignments[appId] === folder) assignments[appId] = name;
+  }
+  setStringSetting(STORAGE_KEY, JSON.stringify(assignments));
+  return true;
+}
+
 /** Move every app out of a folder. Returns how many apps were moved. */
 export function disbandFolder(folder: string): number {
   const assignments = getFolderAssignments();

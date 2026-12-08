@@ -576,7 +576,7 @@ export function isMenuItemDisabled(item: MenuItem): boolean {
 export class TextPageLayer implements Layer {
   constructor(
     private readonly title: string,
-    private readonly body: string,
+    protected body: string,
   ) {}
 
   paint(ctx: LayerContext): GrayImage {
