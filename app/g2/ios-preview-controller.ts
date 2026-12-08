@@ -34,7 +34,7 @@ import { directRingRole, handRingBackToGlassesIfNeeded, noteRingSessionMode } fr
 import { updateGlassesPresence } from './glasses-presence'
 import { glassesPadStatus, type GlassesPadStatus } from './glasses-display-state'
 import { firmwareIncompatibilityMessage, hasCompatibleFirmware } from './firmware-compat'
-import { keyboardService } from './keyboard/service'
+import { keyboardService, APP_LIST_TARGET } from './keyboard/service'
 import type { KeyEvent } from './keyboard/keys'
 import { isHaltedSessionPhase, resumeAutoReconnect, suppressAutoReconnect } from './reconnect-policy'
 import { WearRemote, type WearRemoteInputKind } from './wear-remote'
@@ -301,8 +301,8 @@ export class IosPreviewController {
         if (gesture === 'long-press') await this.receiveInput(makeInputEvent({ type: 'long-press-release', source: origin }))
       }),
       openApp: id => this.launchApp(id),
-      openableApps: () => ALL_APPS.filter(app => app.showInLauncher !== false && app.isSupported?.() !== false && !iosAppUnavailableReason(app.appId))
-        .map(app => ({ appId: app.appId, title: app.title })),
+      openableApps: () => [APP_LIST_TARGET, ...ALL_APPS.filter(app => app.showInLauncher !== false && app.isSupported?.() !== false && !iosAppUnavailableReason(app.appId))
+        .map(app => ({ appId: app.appId, title: app.title }))],
       log: line => this.logBluetooth(line),
       // Only while the display is on: a keyboard that is switched off would otherwise keep the
       // glasses' radio looking for it around the clock.

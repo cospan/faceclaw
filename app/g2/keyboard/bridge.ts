@@ -68,6 +68,8 @@ export type KeyboardBridgeSnapshot = {
   waiting: boolean;
   /** The connected keyboard has a touchpad or mouse buttons. */
   pointer: boolean;
+  /** The saved name seen at a new address, waiting for the user to allow it. */
+  moved: SavedKeyboard | null;
 };
 
 export type KeyboardBridgeHost = {
@@ -117,6 +119,11 @@ export class KeyboardBridge {
   private error = "";
   private pairing: KeyboardPairingPrompt | null = null;
   private scanResults: KeyboardAdvert[] = [];
+  /** Collects adverts while looking for a moved keyboard, apart from the list the settings screen shows. */
+  private searching: KeyboardAdvert[] | null = null;
+  private moved: SavedKeyboard | null = null;
+  /** Addresses the user turned down; not asked about again until the app restarts. */
+  private readonly declined = new Set<string>();
   /** A user-started operation holds the bridge. */
   private busy = false;
   /** The keyboard is connected, encrypted and subscribed. */
@@ -144,6 +151,7 @@ export class KeyboardBridge {
       busy: this.busy,
       waiting: this.available && !!this.saved && !this.ready && !this.userDisconnected && !this.busy,
       pointer: this.ready && this.client?.configuration?.pointer === true,
+      moved: this.moved,
     };
   }
 
@@ -178,6 +186,7 @@ export class KeyboardBridge {
   linkLost(): void {
     if (!this.available && !this.client) return;
     this.available = false;
+    this.moved = null;
     this.cancelReconnect();
     this.generation++;
     this.client?.close();
@@ -258,7 +267,39 @@ export class KeyboardBridge {
   /** Try the remembered keyboard again now. */
   async reconnect(): Promise<void> {
     if (!this.saved) throw new KeyboardClientError("No remembered keyboard");
-    await this.connect(this.saved);
+    try {
+      await this.connect(this.saved);
+    } catch (e) {
+      // Carry on trying, which also looks for it at a new address.
+      if (this.available && this.saved && !this.ready && !this.userDisconnected && !this.busy) {
+        this.scheduleReconnect(DROP_RETRY_DELAY_MS);
+      }
+      throw e;
+    }
+  }
+
+  /** Connect the keyboard found at a new address, and remember it there. */
+  async acceptMoved(): Promise<void> {
+    const moved = this.moved;
+    if (!moved) throw new KeyboardClientError("No keyboard is waiting");
+    this.moved = null;
+    this.host.onChanged();
+    try {
+      await this.connect(moved);
+    } catch (e) {
+      if (this.available && this.saved && !this.ready && !this.userDisconnected && !this.busy) {
+        this.scheduleReconnect(DROP_RETRY_DELAY_MS);
+      }
+      throw e;
+    }
+  }
+
+  /** Leave the saved keyboard as it is. */
+  declineMoved(): void {
+    if (!this.moved) return;
+    this.declined.add(this.moved.address);
+    this.moved = null;
+    this.host.onChanged();
   }
 
   /** Drop the keyboard but keep it remembered. No automatic reconnect until the next explicit connect or glasses session. */
@@ -345,6 +386,7 @@ export class KeyboardBridge {
 
   private clearSaved(): void {
     this.saved = null;
+    this.moved = null;
     this.host.storeSaved(null);
     this.scanResults = [];
     this.activeName = "";
@@ -399,7 +441,11 @@ export class KeyboardBridge {
       {
         keys: (events) => { if (live() && this.ready) this.host.onKeys(events); },
         pointer: (sample) => { if (live() && this.ready) this.host.onPointer(sample); },
-        advert: (advert) => { if (live()) this.addAdvert(advert); },
+        advert: (advert) => {
+          if (!live()) return;
+          if (this.searching) this.searching.push(advert);
+          else this.addAdvert(advert);
+        },
         status: (status) => { if (live()) this.onStatus(status); },
         dm: (event, status) => { if (live()) this.onDm(event, status); },
         passkeyDisplay: (pin) => { if (live()) this.prompt({ kind: "display", pin }); },
@@ -427,21 +473,38 @@ export class KeyboardBridge {
     this.setState("connecting");
     try {
       const status = await client.query();
-      if (resume && status.enabled && status.connected && status.encrypted) {
+      const fresh = async () => {
+        await this.releaseLink(client);
+        await client.enable();
+        await client.connect(keyboard.addressType, parseKeyboardAddress(keyboard.address)!);
+      };
+      const reused = resume && status.enabled && status.connected && status.encrypted;
+      if (reused) {
         // The glasses kept the keyboard through a phone-side drop (or an app
         // restart): only the handle mapping is missing.
         this.host.log("keyboard still connected to the glasses; rediscovering");
       } else {
-        await this.releaseLink(client);
-        await client.enable();
-        await client.connect(keyboard.addressType, parseKeyboardAddress(keyboard.address)!);
+        await fresh();
       }
       if (!live()) return;
       this.pairing = null;
       this.setState("configuring");
-      const config = await client.configure();
+      let config;
+      try {
+        config = await client.configure();
+      } catch (e) {
+        if (!reused || !live()) throw e;
+        // The link the glasses kept is dead (the keyboard slept or moved on
+        // without the glasses noticing). Left alone it would be reused on
+        // every attempt, so drop it and connect from scratch.
+        this.host.log(`keyboard link was stale (${messageOf(e)}); reconnecting`);
+        await fresh();
+        if (!live()) return;
+        config = await client.configure();
+      }
       if (!live()) return;
       this.ready = true;
+      this.moved = null;
       this.reconnectAttempt = 0;
       // The list was for choosing; it is stale from here on.
       this.scanResults = [];
@@ -466,7 +529,8 @@ export class KeyboardBridge {
       } else if (resume) {
         // An automatic attempt: a keyboard that is asleep or out of range is
         // the ordinary case, not an error to put in front of the user.
-        this.host.log(`keyboard reconnect: ${messageOf(friendly(e))}`, true);
+        // The first failure of a streak goes to the device log, for reports.
+        this.host.log(`keyboard reconnect: ${messageOf(friendly(e))}`, this.reconnectAttempt > 0);
         this.setState("idle");
       } else {
         this.fail(e);
@@ -520,12 +584,58 @@ export class KeyboardBridge {
       await this.connectWith(client, generation, saved, true);
     } catch {
       if (generation !== this.generation || !this.available || this.userDisconnected) return;
+      await this.lookForMoved(client, generation, saved);
+      if (generation !== this.generation || !this.available || this.userDisconnected) return;
       // Keyboards sleep, and the ring's own scan can hold the controller
       // (BUSY): keep trying, less often, while the glasses stay up.
       const backoff = RECONNECT_BACKOFF_MS[Math.min(this.reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)]!;
       this.reconnectAttempt++;
       this.scheduleReconnect(backoff);
     }
+  }
+
+  /**
+   * The saved address didn't answer: look for the same name at another one
+   * and offer it to the user (acceptMoved). Only when exactly one keyboard
+   * carries the name. A name proves nothing, so nothing connects unasked.
+   *
+   * TODO(custom-keyboard): this works around the Twiddler 4, which takes a
+   * new BLE address when its pairings are cleared (seen 2026-12-08). The
+   * custom chorded keyboard should keep one static address for good, and
+   * advertise so a scan can see it whenever its host does not answer (the
+   * Twiddler was invisible until its pairings were cleared). Once it does,
+   * remove this search, or limit it to the Twiddler.
+   */
+  private async lookForMoved(client: KeyboardClient, generation: number, saved: SavedKeyboard): Promise<void> {
+    // A keyboard saved without a name was given its address as one.
+    if (!saved.name || saved.name === saved.address) return;
+    const found: KeyboardAdvert[] = [];
+    try {
+      await this.releaseLink(client);
+      await client.enable();
+      this.searching = found;
+      await client.scan();
+    } catch (e) {
+      this.host.log(`keyboard search: ${messageOf(friendly(e))}`, true);
+      return;
+    } finally {
+      this.searching = null;
+    }
+    if (generation !== this.generation) return;
+    // A device's name can arrive in a second advert, apart from its HID flag.
+    const byAddress = new Map<string, KeyboardAdvert>();
+    for (const advert of found) {
+      const old = byAddress.get(advert.address);
+      byAddress.set(advert.address, old ? mergeKeyboardAdverts(old, advert) : advert);
+    }
+    const moved = [...byAddress.values()].filter(
+      (a) => a.hid && a.name.trim() === saved.name && a.address !== saved.address);
+    if (moved.length !== 1) return;
+    const { address, addressType } = moved[0]!;
+    if (this.declined.has(address) || this.moved?.address === address) return;
+    this.host.log(`keyboard moved: ${saved.name} from ${saved.address} to ${address}; asking`);
+    this.moved = { address, addressType, name: saved.name };
+    this.host.onChanged();
   }
 
   /**
@@ -576,6 +686,10 @@ export class KeyboardBridge {
       (a) => a.address === advert.address && a.addressType === advert.addressType);
     if (index < 0) {
       this.scanResults.push(advert);
+      // Keyboards only, for reports: a changed address is why a saved one stops answering.
+      if (advert.hid) {
+        this.host.log(`keyboard advert: ${advert.name || "(no name)"} ${advert.address} type ${advert.addressType}`);
+      }
     } else {
       const merged = mergeKeyboardAdverts(this.scanResults[index]!, advert);
       const old = this.scanResults[index]!;

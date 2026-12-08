@@ -296,6 +296,14 @@ class KeyboardSettingsLayer extends MenuLayer {
       );
     } else if (snapshot.saved) {
       shape = snapshot.waiting ? "waiting" : "saved";
+      if (snapshot.moved) {
+        shape = "moved";
+        rows.push(
+          info(`New address ${snapshot.moved.address}`),
+          { label: "Don't connect", onSelect: () => bridge.declineMoved() },
+          { label: "Connect it", disabled: snapshot.busy, onSelect: () => this.run(() => bridge.acceptMoved()) },
+        );
+      }
       rows.push({ label: "Reconnect now", disabled: snapshot.busy, onSelect: () => this.run(() => bridge.reconnect()) });
       if (snapshot.waiting) rows.push({ label: "Stop reconnecting", onSelect: () => this.run(() => bridge.disconnect()) });
       rows.push(
