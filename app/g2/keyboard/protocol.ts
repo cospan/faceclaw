@@ -27,6 +27,11 @@ export const KEYBOARD_BODY_MAX = 512;
 /** Largest control body after the 8-byte prefix. */
 export const KEYBOARD_CONTROL_BODY_MAX = 72;
 
+/**
+ * Control ops. Keep in sync with the enum in g2flash patches/keyboard_core.h;
+ * list and forget are local additions on the g2flash keyboard-forget branch
+ * (see docs/keyboard.md there).
+ */
 export const KeyboardOp = {
   query: 0,
   enable: 1,
@@ -41,6 +46,10 @@ export const KeyboardOp = {
   read: 10,
   write: 11,
   watch: 12,
+  /** Read the glasses' bond table (read-only, no ENABLE or epoch needed). */
+  list: 13,
+  /** Delete one central-role bond: slot, then address LSB first. */
+  forget: 14,
 } as const;
 export type KeyboardOpCode = (typeof KeyboardOp)[keyof typeof KeyboardOp];
 
@@ -50,6 +59,8 @@ export const KeyboardKind = {
   input: 3,
   dm: 4,
   advert: 5,
+  /** LIST's answer: KEYBOARD_BOND_ENTRY bytes per stored bond. */
+  bonds: 6,
 } as const;
 
 /** Control error codes, carried in a STATUS record's `code`. */
@@ -64,6 +75,8 @@ export const KeyboardError = {
   notEncrypted: 7,
   timeout: 8,
   noMemory: 9,
+  /** FORGET: the glasses couldn't write the bond table; the bond is kept. */
+  storage: 10,
 } as const;
 
 export function keyboardErrorName(code: number): string {
@@ -78,6 +91,7 @@ export function keyboardErrorName(code: number): string {
     case KeyboardError.notEncrypted: return "not encrypted";
     case KeyboardError.timeout: return "timeout";
     case KeyboardError.noMemory: return "allocation failure";
+    case KeyboardError.storage: return "bond storage write failed";
     default: return `error ${code}`;
   }
 }
@@ -119,7 +133,7 @@ export const le16 = (v: number): number[] => [v & 255, (v >>> 8) & 255];
 
 /** A field-130 control record. The session wraps it in the settings package. */
 export function keyboardControl(op: number, request: number, epoch: number, body: readonly number[] = []): Uint8Array {
-  if (!Number.isInteger(op) || op < 0 || op > KeyboardOp.watch || body.length > KEYBOARD_CONTROL_BODY_MAX) {
+  if (!Number.isInteger(op) || op < 0 || op > KeyboardOp.forget || body.length > KEYBOARD_CONTROL_BODY_MAX) {
     throw new Error("Keyboard control bounds");
   }
   return Uint8Array.from([75, 66, KEYBOARD_PROTOCOL_VERSION, op, ...le16(request), ...le16(epoch), ...body]);
@@ -174,7 +188,7 @@ export class KeyboardRecords {
     const total = u16(p, 16);
     const offset = u16(p, 18);
     const n = p.length - KEYBOARD_RECORD_HEADER;
-    if (r.kind < KeyboardKind.status || r.kind > KeyboardKind.advert || total > KEYBOARD_BODY_MAX ||
+    if (r.kind < KeyboardKind.status || r.kind > KeyboardKind.bonds || total > KEYBOARD_BODY_MAX ||
         offset + n > total || (total > 0 && n === 0)) {
       return invalid();
     }
@@ -205,6 +219,51 @@ export class KeyboardRecords {
     this.fragment = undefined;
     return f.record;
   }
+}
+
+/**
+ * One record of the glasses' bond table, from LIST. Layout per entry, kept in
+ * sync with kb_bonds() in g2flash patches/keyboard.c: slot, valid, role,
+ * address type, address[6] (LSB first), key mask.
+ */
+export type KeyboardBond = {
+  /** Record index in the stock table (0..KEYBOARD_BOND_SLOTS-1); FORGET names it. */
+  slot: number;
+  /** False for a record left by a pairing that never finished. */
+  valid: boolean;
+  /** KeyboardBondRole.central for keyboards and the R1 ring, peripheral for phones. */
+  role: number;
+  addressType: number;
+  /** "aa:bb:cc:dd:ee:ff", most significant byte first. */
+  address: string;
+  keyMask: number;
+};
+
+export const KEYBOARD_BOND_ENTRY = 11;
+export const KEYBOARD_BOND_SLOTS = 10;
+/** Bond roles in the stock table (record byte 0xc3). */
+export const KeyboardBondRole = {
+  peripheral: 0,
+  central: 1,
+} as const;
+
+/** A BONDS body; null when malformed. */
+export function parseKeyboardBonds(body: Uint8Array): KeyboardBond[] | null {
+  if (body.length % KEYBOARD_BOND_ENTRY !== 0 || body.length > KEYBOARD_BOND_ENTRY * KEYBOARD_BOND_SLOTS) return null;
+  const bonds: KeyboardBond[] = [];
+  for (let off = 0; off < body.length; off += KEYBOARD_BOND_ENTRY) {
+    const slot = body[off]!;
+    if (slot >= KEYBOARD_BOND_SLOTS) return null;
+    bonds.push({
+      slot,
+      valid: body[off + 1] !== 0,
+      role: body[off + 2]!,
+      addressType: body[off + 3]!,
+      address: formatKeyboardAddress(body.subarray(off + 4, off + 10)),
+      keyMask: body[off + 10]!,
+    });
+  }
+  return bonds;
 }
 
 /** BLE address types as the controller reports them. */

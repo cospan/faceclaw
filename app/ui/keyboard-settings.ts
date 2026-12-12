@@ -2,6 +2,7 @@ import { getDefaultSmallFont } from "../graphics/ui-fonts";
 import type { KeyboardBridgeSnapshot } from "../g2/keyboard/bridge";
 import type { KeyboardAdvert } from "../g2/keyboard/protocol";
 import { keyboardService } from "../g2/keyboard/service";
+import { keyboardBondsMenuItem } from "./keyboard-bonds";
 import { ConfigSettingString, textSettingMenuItem } from "./dashboard-settings";
 import type { LayerContext } from "./layers";
 import { drawRightValueMenuItem, MenuLayer, type MenuItem } from "./menu";
@@ -189,6 +190,7 @@ class KeyboardSettingsLayer extends MenuLayer {
       if (snapshot.saved && snapshot.state !== "scanning") {
         rows.push({ label: `Reconnect ${snapshot.saved.name || "keyboard"}`, disabled: snapshot.busy, onSelect: () => this.run(() => bridge.reconnect()) });
       }
+      if (snapshot.state !== "scanning") rows.push(keyboardBondsMenuItem(snapshot.busy));
     } else if (snapshot.state === "connected") {
       rows.push(
         { label: "Disconnect", onSelect: () => this.run(() => bridge.disconnect()) },
@@ -210,10 +212,11 @@ class KeyboardSettingsLayer extends MenuLayer {
       rows.push(
         { label: "Forget this keyboard", onSelect: () => this.run(() => bridge.forget()) },
         scanRow("Pair a different keyboard"),
+        keyboardBondsMenuItem(snapshot.busy),
       );
     } else {
       shape = "empty";
-      rows.push(info("Put the keyboard in pairing mode,"), info("then scan."), scanRow("Scan for keyboards"));
+      rows.push(info("Put the keyboard in pairing mode,"), info("then scan."), scanRow("Scan for keyboards"), keyboardBondsMenuItem(snapshot.busy));
     }
 
     const firstAction = rows.findIndex((row) => row.disabled !== true);

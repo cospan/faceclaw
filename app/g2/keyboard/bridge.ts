@@ -14,11 +14,13 @@
 import { KeyboardClient, KeyboardClientError, type KeyboardStatus } from "./client";
 import type { HidKeyEvent, HidPointerSample } from "./hid";
 import {
+  KeyboardBondRole,
   KeyboardDm,
   KeyboardError,
   mergeKeyboardAdverts,
   parseKeyboardAddress,
   type KeyboardAdvert,
+  type KeyboardBond,
 } from "./protocol";
 
 export type SavedKeyboard = { address: string; addressType: number; name: string };
@@ -325,6 +327,48 @@ export class KeyboardBridge {
     this.scanResults = [];
     this.activeName = "";
     this.host.onChanged();
+  }
+
+  /**
+   * The keyboard bonds the glasses store (central role: keyboards, and the R1
+   * ring if there is one). Read-only; a connected keyboard stays connected.
+   * Throws KeyboardBondsUnsupported on firmware without LIST.
+   */
+  async listBonds(): Promise<KeyboardBond[]> {
+    if (!this.available || !this.client) throw new KeyboardClientError("Connect to G2 glasses running Faceclaw firmware first");
+    const bonds = await this.client.listBonds();
+    return bonds.filter((bond) => bond.role === KeyboardBondRole.central);
+  }
+
+  /**
+   * Delete stored keyboard bonds, so a keyboard that came back at a new
+   * address has room to pair again. The firmware refuses while it holds a
+   * keyboard link, so this lets go of the keyboard first, like a scan does.
+   */
+  async forgetBonds(bonds: readonly KeyboardBond[]): Promise<void> {
+    if (bonds.some((bond) => bond.role !== KeyboardBondRole.central)) {
+      throw new KeyboardClientError("Only keyboard bonds can be forgotten");
+    }
+    const client = this.beginUserOperation();
+    const generation = this.generation;
+    this.error = "";
+    this.setState("idle");
+    try {
+      await this.releaseLink(client);
+      await client.enable();
+      for (const bond of bonds) {
+        await client.forgetBond(bond);
+        this.host.log(`keyboard: forgot bond ${bond.address} (slot ${bond.slot})`);
+      }
+    } catch (e) {
+      if (generation === this.generation) this.fail(e);
+      throw friendly(e);
+    } finally {
+      if (generation === this.generation) {
+        this.endUserOperation();
+        if (this.saved && !this.userDisconnected) this.scheduleReconnect(DROP_RETRY_DELAY_MS);
+      }
+    }
   }
 
   /** Answer a "compare" pairing prompt. */
@@ -664,9 +708,12 @@ function friendly(error: unknown): Error {
     return new KeyboardClientError(
       "The glasses' radio is busy (usually the ring reconnecting). Wait a few seconds and try again.", error.code);
   }
+  if (error instanceof KeyboardClientError && error.code === KeyboardError.storage) {
+    return new KeyboardClientError("The glasses couldn't save the change; the bond is still there.", error.code);
+  }
   if (error instanceof KeyboardClientError && error.code === KeyboardError.noSpace) {
     return new KeyboardClientError(
-      "The glasses have no room for another connection or pairing.", error.code);
+      "The glasses have no room for another pairing. Forget old ones under Stored keyboard bonds.", error.code);
   }
   return error instanceof Error ? error : new Error(String(error));
 }

@@ -3,9 +3,9 @@ const assert = require('node:assert/strict')
 const { HidKeys, parseReportMap, reportHasKeys, reportHasPointer, reportKeys, reportPointer } = require('../.test-build/app/g2/keyboard/hid.js')
 const {
   KeyboardRecords, keyboardControl, le16, u16, parseKeyboardAdvert, mergeKeyboardAdverts,
-  parseKeyboardAddress, formatKeyboardAddress,
+  parseKeyboardAddress, formatKeyboardAddress, parseKeyboardBonds,
 } = require('../.test-build/app/g2/keyboard/protocol.js')
-const { KeyboardClient, KeyboardClientError, attributeUuid } = require('../.test-build/app/g2/keyboard/client.js')
+const { KeyboardClient, KeyboardClientError, KeyboardBondsUnsupported, attributeUuid } = require('../.test-build/app/g2/keyboard/client.js')
 const { KeyboardBridge } = require('../.test-build/app/g2/keyboard/bridge.js')
 
 // The HID vectors and the simulated HOGP keyboard follow g2flash demos/keyboard.test.ts.
@@ -106,7 +106,8 @@ test('a touchpad with 12-bit axes and a horizontal wheel; an absolute digitizer 
 
 test('control records, UUIDs and addresses', () => {
   assert.deepEqual([...keyboardControl(4,0x1234,0x5678,[1,2,3,4,5,6,7])], [75,66,1,4,0x34,0x12,0x78,0x56,1,2,3,4,5,6,7])
-  assert.throws(() => keyboardControl(13,1,1))
+  assert.deepEqual([...keyboardControl(14,1,2,[3,1,2,3,4,5,6])], [75,66,1,14,1,0,2,0,3,1,2,3,4,5,6])
+  assert.throws(() => keyboardControl(15,1,1))
   assert.throws(() => keyboardControl(11,1,1,new Array(73).fill(0)))
   assert.equal(attributeUuid(Uint8Array.of(0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0x12,0x18,0,0)), 0x1812)
   const address = parseKeyboardAddress('AA:bb:cc:dd:ee:01')
@@ -172,6 +173,8 @@ function fakeGlasses(deliver) {
     seq: 0, epoch: 0, enabled: 0, conn: 0, connected: 0, encrypted: 0, scanning: 0,
     ops: [], writes: [], watches: [], adverts: [], pins: [], compares: [],
     reachable: true, bonded: false, pairing: 'just-works', up: true,
+    // The stored bond table (LIST/FORGET); bondsSupported false is firmware without them.
+    bonds: [], bondsSupported: true, storageFails: false, forgotten: [],
     // The keyboard's attribute table, and how its stack answers a direct read
     // of a characteristic declaration: 'full', 'short' (the properties byte
     // alone) or 'refused'.
@@ -189,7 +192,8 @@ function fakeGlasses(deliver) {
     if (!g.up) return false
     const op = record[3], req = u16(record,4), epoch = u16(record,6), h = record.length >= 10 ? u16(record,8) : 0
     g.ops.push(op)
-    if (op !== 0 && op !== 1 && epoch !== g.epoch) { g.status(req, 4); return true }
+    if (op === 13 && !g.bondsSupported) return true  // older firmware drops the unknown op
+    if (op !== 0 && op !== 1 && op !== 13 && epoch !== g.epoch) { g.status(req, 4); return true }
     if (op === 0) g.status(req)
     else if (op === 1) { g.enabled = 1; g.status(req) }
     else if (op === 2) { g.enabled = 0; g.status(req); g.close() }
@@ -200,6 +204,7 @@ function fakeGlasses(deliver) {
       g.scanning = 0; g.status()
     } else if (op === 4) {
       if (g.conn) { g.status(req, 3); return true }
+      if (g.noRoom) { g.status(req, 5); return true }
       g.epoch = (g.epoch + 1) & 0xffff; g.conn = 3; g.status(req)
       if (!g.reachable) return true
       g.connected = 1; g.dm(0x27); g.status()
@@ -228,6 +233,17 @@ function fakeGlasses(deliver) {
       g.emit(2, req, offset >= data.length ? (7<<8)|6 : offset ? 6 : 5, h, data.slice(offset, offset+20))
     } else if (op === 11) { g.writes.push(h); g.emit(2, req, record[10] ? 10 : 9, h) }
     else if (op === 12) { g.watches = Array.from({length:record[8]}, (_,i) => u16(record,9+2*i)); g.status(req) }
+    else if (op === 13) {
+      g.emit(6, req, 0, g.bonds.length, g.bonds.flatMap(b => [b.slot, b.valid, b.role, b.type, ...b.addr, b.keys]))
+      g.status(req)
+    } else if (op === 14) {
+      if (!g.enabled) { g.status(req, 2); return true }
+      if (g.conn || g.scanning) { g.status(req, 3); return true }
+      const i = g.bonds.findIndex(b => b.slot === record[8] && b.role === 1 && b.addr.every((x, j) => x === record[9 + j]))
+      if (i < 0) { g.status(req, 1); return true }
+      if (g.storageFails) { g.status(req, 10); return true }
+      g.forgotten.push(g.bonds[i].slot); g.bonds.splice(i, 1); g.status(req)
+    }
     else throw new Error(`Unexpected op ${op}`)
     return true
   }
@@ -631,4 +647,76 @@ test('bridge: a keyboard that moved to a new address is offered, and connected o
   assert.equal(real.isConnected(), true)
   assert.equal(host.saved.address, 'aa:bb:cc:dd:ee:01')
   real.linkLost()
+})
+
+const bondOf = (slot, address, role = 1, valid = 1) =>
+  ({ slot, valid, role, type: role ? 1 : 0, addr: [...parseKeyboardAddress(address)], keys: valid ? 7 : 0 })
+
+test('bond lists: entries, address order and malformed bodies', () => {
+  const body = Uint8Array.of(3,1,1,1, 0x01,0xee,0xdd,0xcc,0xbb,0xaa, 7, 9,0,0,0, 1,2,3,4,5,6, 0)
+  assert.deepEqual(parseKeyboardBonds(body), [
+    { slot: 3, valid: true, role: 1, addressType: 1, address: 'aa:bb:cc:dd:ee:01', keyMask: 7 },
+    { slot: 9, valid: false, role: 0, addressType: 0, address: '06:05:04:03:02:01', keyMask: 0 },
+  ])
+  assert.deepEqual(parseKeyboardBonds(new Uint8Array(0)), [])
+  assert.equal(parseKeyboardBonds(body.subarray(0, 10)), null)       // not whole entries
+  assert.equal(parseKeyboardBonds(new Uint8Array(121)), null)        // more than ten
+  const bad = Uint8Array.from(body); bad[0] = 10
+  assert.equal(parseKeyboardBonds(bad), null)                        // slot out of range
+})
+
+test('bridge: stored keyboard bonds are listed, and stale ones forgotten without touching the phone', async () => {
+  const { bridge, g, host } = bridgeSetup(K380)
+  g.bonded = true
+  await assert.rejects(bridge.listBonds(), /Connect to G2 glasses/)
+  g.bonds = [bondOf(0, '10:11:12:13:14:15', 0), bondOf(3, 'f5:34:33:32:31:30'), bondOf(7, 'e5:74:73:72:71:70', 1, 0)]
+  bridge.linkReady()
+  await settle()
+  // Listing leaves a connected keyboard alone and shows only keyboard (central) bonds.
+  await bridge.reconnect()
+  assert.equal(bridge.isConnected(), true)
+  const listed = await bridge.listBonds()
+  assert.deepEqual(listed.map(b => [b.slot, b.address, b.valid]), [[3, 'f5:34:33:32:31:30', true], [7, 'e5:74:73:72:71:70', false]])
+  assert.equal(bridge.isConnected(), true)
+  // A phone bond can't be handed in.
+  await assert.rejects(bridge.forgetBonds([{ slot: 0, address: '10:11:12:13:14:15', role: 0 }]), /Only keyboard bonds/)
+  // Forgetting lets go of the keyboard first, since the firmware refuses under a link.
+  await bridge.forgetBonds(listed)
+  assert.deepEqual(g.forgotten, [3, 7])
+  assert.deepEqual(g.bonds.map(b => b.slot), [0])
+  assert.equal(g.conn, 0)
+  assert.ok(host.logs.some(line => line.includes('forgot bond f5:34:33:32:31:30')))
+  assert.deepEqual(await bridge.listBonds(), [])
+  bridge.linkLost()
+})
+
+test('bridge: a failed bond write is reported, and old firmware says it has no bond list', async (t) => {
+  const { bridge, g } = bridgeSetup()
+  g.bonds = [bondOf(4, 'f5:34:33:32:31:30')]
+  bridge.linkReady()
+  await settle()
+  g.storageFails = true
+  await assert.rejects(bridge.forgetBonds(await bridge.listBonds()), /couldn't save the change/)
+  assert.equal(g.bonds.length, 1)
+  assert.equal(bridge.snapshot().state, 'error')
+  // Wrong address for the slot: the firmware refuses, nothing is deleted.
+  g.storageFails = false
+  await assert.rejects(bridge.forgetBonds([{ slot: 4, address: 'f5:34:33:32:31:31', role: 1 }]), /bad request/)
+  assert.equal(g.bonds.length, 1)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  g.bondsSupported = false
+  const listing = bridge.listBonds()
+  await settle()
+  t.mock.timers.tick(5000)
+  await assert.rejects(listing, (e) => e instanceof KeyboardBondsUnsupported)
+  bridge.linkLost()
+})
+
+test('bridge: no room says where to make some', async () => {
+  const { bridge, g } = bridgeSetup()
+  bridge.linkReady()
+  await settle()
+  g.noRoom = true
+  await assert.rejects(bridge.connect(K380), /Stored keyboard bonds/)
+  bridge.linkLost()
 })

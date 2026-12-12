@@ -29,10 +29,14 @@ import {
   keyboardControl,
   keyboardErrorName,
   le16,
+  parseKeyboardAddress,
   parseKeyboardAdvert,
+  parseKeyboardBonds,
+  KEYBOARD_BOND_SLOTS,
   u16,
   u32,
   type KeyboardAdvert,
+  type KeyboardBond,
   type KeyboardRecord,
 } from "./protocol";
 
@@ -105,6 +109,14 @@ export type KeyboardClientOptions = {
   randomPasskey?: () => number;
 };
 
+/** The glasses' firmware has no LIST/FORGET (it predates the keyboard-forget patch). */
+export class KeyboardBondsUnsupported extends Error {
+  constructor() {
+    super("This glasses firmware can't list or forget keyboard bonds");
+    this.name = "KeyboardBondsUnsupported";
+  }
+}
+
 export class KeyboardClientError extends Error {
   /** The firmware's control error code (KeyboardError), when that is what failed. */
   readonly code: number | undefined;
@@ -118,9 +130,19 @@ export class KeyboardClientError extends Error {
   }
 }
 
+/** A command got no answer in time. */
+export class KeyboardCommandTimeout extends KeyboardClientError {
+  constructor(message: string) {
+    super(message);
+    this.name = "KeyboardCommandTimeout";
+  }
+}
+
 type Attribute = { handle: number; uuid: number | string };
 type Pending = {
   op: number;
+  /** A BONDS body that arrived ahead of the STATUS answering the same LIST. */
+  bonds?: Uint8Array;
   resolve: (r: KeyboardRecord) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -129,6 +151,11 @@ type Waiter = { test: () => boolean; resolve: () => void; reject: (e: Error) => 
 type Input = { report: HidReport; id: number; service: number; keys: boolean; pointer: boolean };
 
 const COMMAND_TIMEOUT_MS = 32_000;
+/**
+ * LIST is answered at once by firmware that has it; older firmware drops the
+ * unknown op without a reply, so a short wait tells the two apart.
+ */
+const LIST_TIMEOUT_MS = 5_000;
 const MAX_PENDING = 8;
 const MAX_ATTRIBUTES = 512;
 const MAX_VALUE = 512;
@@ -206,6 +233,7 @@ export class KeyboardClient {
       this.events.status?.(this.status);
     }
     const pending = this.pending.get(r.request);
+    if (pending && r.kind === KeyboardKind.bonds) pending.bonds = r.data;
     if (pending && (r.kind === KeyboardKind.status || r.kind === KeyboardKind.att)) {
       this.pending.delete(r.request);
       clearTimeout(pending.timer);
@@ -213,7 +241,7 @@ export class KeyboardClient {
         pending.reject(new KeyboardClientError(
           `Keyboard command ${opName(pending.op)}: firmware ${keyboardErrorName(r.code)}`, r.code));
       } else {
-        pending.resolve(r);
+        pending.resolve(pending.bonds ? { ...r, kind: KeyboardKind.bonds, data: pending.bonds } : r);
       }
     }
     if (r.kind === KeyboardKind.dm) this.acceptDm(r);
@@ -302,7 +330,7 @@ export class KeyboardClient {
     this.release();
     this.events.gap?.();
     for (const [id, p] of this.pending) {
-      if (p.op < KeyboardOp.find) continue;
+      if (p.op < KeyboardOp.find || p.op > KeyboardOp.watch) continue; // only ATT setup and WATCH depend on the stream
       clearTimeout(p.timer);
       this.pending.delete(id);
       p.reject(new KeyboardClientError("Keyboard stream gap during ATT transaction"));
@@ -372,15 +400,15 @@ export class KeyboardClient {
   // ---------- Commands ----------
 
   /** Send one control and await the STATUS or ATT record that answers it. */
-  command(op: number, body: readonly number[] = []): Promise<KeyboardRecord> {
+  command(op: number, body: readonly number[] = [], timeoutMs = COMMAND_TIMEOUT_MS): Promise<KeyboardRecord> {
     if (this.closed) return Promise.reject(new KeyboardClientError("Keyboard client closed"));
     if (this.pending.size >= MAX_PENDING) return Promise.reject(new KeyboardClientError("Too many keyboard commands"));
     const request = this.serial = this.serial % 65535 + 1;
     return new Promise<KeyboardRecord>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(request);
-        reject(new KeyboardClientError(`Keyboard command ${opName(op)} timed out`));
-      }, COMMAND_TIMEOUT_MS);
+        reject(new KeyboardCommandTimeout(`Keyboard command ${opName(op)} timed out`));
+      }, timeoutMs);
       this.pending.set(request, { op, resolve, reject, timer });
       let queued = false;
       try {
@@ -455,6 +483,34 @@ export class KeyboardClient {
   async disconnect(): Promise<void> {
     await this.command(KeyboardOp.disconnect);
     this.release();
+  }
+
+  /**
+   * The glasses' stored bonds. Throws KeyboardBondsUnsupported when the
+   * firmware doesn't know LIST (it stays silent).
+   */
+  async listBonds(): Promise<KeyboardBond[]> {
+    let r: KeyboardRecord;
+    try {
+      r = await this.command(KeyboardOp.list, [], LIST_TIMEOUT_MS);
+    } catch (e) {
+      if (e instanceof KeyboardCommandTimeout && !this.closed) {
+        throw new KeyboardBondsUnsupported();
+      }
+      throw e;
+    }
+    const bonds = r.kind === KeyboardKind.bonds ? parseKeyboardBonds(r.data) : null;
+    if (!bonds) throw new KeyboardClientError("Malformed bond list from the glasses");
+    return bonds;
+  }
+
+  /** Delete one central-role bond. Needs the bridge enabled and no keyboard link. */
+  async forgetBond(bond: Pick<KeyboardBond, "slot" | "address">): Promise<void> {
+    const address = parseKeyboardAddress(bond.address);
+    if (!address || !Number.isInteger(bond.slot) || bond.slot < 0 || bond.slot >= KEYBOARD_BOND_SLOTS) {
+      throw new KeyboardClientError("Invalid bond");
+    }
+    await this.command(KeyboardOp.forget, [bond.slot, ...address]);
   }
 
   /** Answer a pending passkey prompt. */
